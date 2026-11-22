@@ -497,14 +497,19 @@ def joli_totals(transactions, withdrawals):
         if w_status == 'paid':
             withdrawn += amount
             
+        # Nếu đã thanh toán (paid), đưa phần Đã quyết toán về 0
+    approved_display = Decimal(0) if withdrawn > 0 else approved
+
     # Trừ đi số tiền đã thanh toán (paid) khỏi số dư có thể rút
     available = settled - reserved - withdrawn
     if available < 0:
         available = Decimal(0)
 
     return dict(
-        balance_pending=float(pending), balance_approved=float(approved),
-        balance_available=float(available), balance_withdrawn=float(withdrawn),
+        balance_pending=float(pending),
+        balance_approved=float(approved_display),
+        balance_available=float(available),
+        balance_withdrawn=float(withdrawn),
         total_orders=len(transactions),
         has_pending=any(str(row.get('status')) == 'pending' for row in withdrawals),
     )
