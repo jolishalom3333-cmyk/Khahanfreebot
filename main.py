@@ -572,7 +572,98 @@ def joli_withdraw_request():
     }, 201)
     from datetime import timezone
 
+def joli_reward_referrer_on_first_paid(referred_user_id):
+    if supabase is None:
+        return
+    clean_referred = str(referred_user_id or '').strip()
+    if not clean_referred:
+        return
 
+    # 1. Tìm bản ghi giới thiệu đang chờ (pending) của người được giới thiệu
+    ref_res = (
+        supabase.table('referrals')
+        .select('id, referrer_id, reward_amount, status')
+        .eq('referred_id', clean_referred)
+        .eq('status', 'pending')
+        .limit(1)
+        .execute()
+    )
+    ref_rows = ref_res.data or []
+    if not ref_rows:
+        return
+    ref_row = ref_rows[0]
+
+    # 2. Chỉ tính khi đây là lần rút tiền 'paid' đầu tiên của người được giới thiệu
+    paid_res = (
+        supabase.table('withdraw_requests')
+        .select('id')
+        .eq('user_id', clean_referred)
+        .eq('status', 'paid')
+        .execute()
+    )
+    paid_rows = paid_res.data or []
+    if len(paid_rows) != 1:
+        return
+
+    referrer_id = str(ref_row.get('referrer_id') or '').strip()
+    reward_amount = float(ref_row.get('reward_amount') or 30000)
+    if not referrer_id or reward_amount <= 0:
+        return
+
+    # 3. Cộng 30.000đ vào transactions cho người giới thiệu (tránh trùng bằng order_id REF_...)
+    bonus_order_id = f"REF_{clean_referred}"
+    existed_res = (
+        supabase.table('transactions')
+        .select('order_id')
+        .eq('order_id', bonus_order_id)
+        .limit(1)
+        .execute()
+    )
+    if not (existed_res.data or []):
+        supabase.table('transactions').insert({
+            'order_id': bonus_order_id,
+            'user_id': referrer_id,
+            'commission_goc': reward_amount,
+            'thuc_nhan': reward_amount,
+            'status': '2',
+            'updated_at': datetime.now().isoformat(),
+        }).execute()
+
+    # 4. Đánh dấu đã trả thưởng trên bảng referrals
+    supabase.table('referrals').update({
+        'status': 'rewarded',
+        'rewarded_at': datetime.now().isoformat(),
+    }).eq('id', ref_row['id']).execute()
+
+
+@app.route('/api/referral/bind', methods=['POST'])
+@joli_api_guard
+def joli_referral_bind():
+    body = request.get_json(silent=True) or {}
+    referrer_id = joli_user_id(body.get('referrer_id'))
+    referred_id = joli_user_id(body.get('referred_id'))
+
+    if not referrer_id or not referred_id or referrer_id == referred_id:
+        return jsonify(ok=False, reason='invalid_referral'), 400
+
+    existing_res = (
+        supabase.table('referrals')
+        .select('id, status')
+        .eq('referred_id', referred_id)
+        .limit(1)
+        .execute()
+    )
+    if existing_res.data:
+        return jsonify(ok=True, already_bound=True), 200
+
+    supabase.table('referrals').insert({
+        'referrer_id': referrer_id,
+        'referred_id': referred_id,
+        'reward_amount': 30000,
+        'status': 'pending',
+    }).execute()
+    return jsonify(ok=True, bound=True), 201
+    
 def joli_month_key(row):
     vn_tz = timezone(timedelta(hours=7))
     raw = row.get('updated_at') or row.get('created_at')
@@ -683,6 +774,34 @@ def joli_admin_overview():
     except Exception as exc:
         print('joli_admin_overview error:', repr(exc), flush=True)
         return jsonify(ok=False, reason='server_error'), 503
+     if status == 'paid':
+        rpc_data = supabase.rpc('joli_set_withdraw_status', {
+            'p_id': item_id, 'p_status': status, 'p_note': note,
+        }).execute().data
+        if not isinstance(rpc_data, dict) or not isinstance(rpc_data.get('ok'), bool):
+            raise ValueError('Invalid database response')
+        if rpc_data['ok']:
+            withdrawal_obj = rpc_data.get('withdrawal') if isinstance(rpc_data.get('withdrawal'), dict) else {}
+            ref_uid = withdrawal_obj.get('user_id')
+            if not ref_uid:
+                w_res = supabase.table('withdraw_requests').select('user_id').eq('id', item_id).limit(1).execute()
+                if w_res.data:
+                    ref_uid = w_res.data[0].get('user_id')
+            try:
+                joli_reward_referrer_on_first_paid(ref_uid)
+            except Exception as ref_err:
+                print('REFERRAL reward error:', repr(ref_err), flush=True)
+            return jsonify(rpc_data), 200
+        code = rpc_data.get('code')
+        reasons = {'invalid_amount', 'insufficient_balance', 'pending_exists',
+                   'invalid_status', 'not_found', 'final_status'}
+        if code not in {400, 404, 409} or rpc_data.get('reason') not in reasons:
+            raise ValueError('Invalid database error')
+        return jsonify(ok=False, reason=rpc_data['reason']), code
+
+    return joli_rpc('joli_set_withdraw_status', {
+        'p_id': item_id, 'p_status': status, 'p_note': note,
+    })
 @app.route('/api/admin/withdraw-status', methods=['POST'])
 @joli_api_guard
 def joli_admin_withdraw_status():
