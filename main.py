@@ -773,6 +773,44 @@ def joli_admin_overview():
         )
     except Exception as exc:                                                                      
         print('joli_admin_overview error:', repr(exc), flush=True)
+        return jsonify(ok=False, reason='server_error'), 503                   
+@app.route('/api/admin/referrals', methods=['GET'])
+@joli_api_guard
+def joli_admin_referrals():
+    try:
+        rows = (
+            supabase.table('referrals')
+            .select('id, referrer_id, referred_id, reward_amount, status, created_at, rewarded_at')
+            .order('created_at', desc=True)
+            .limit(200)
+            .execute()
+            .data
+            or []
+        )
+
+        stats_by_referrer = defaultdict(lambda: {'invited': 0, 'rewarded': 0, 'bonus_paid': Decimal(0)})
+        for r in rows:
+            ref_id = str(r.get('referrer_id') or '').strip()
+            if not ref_id:
+                continue
+            stats_by_referrer[ref_id]['invited'] += 1
+            if str(r.get('status') or '').strip().lower() == 'rewarded':
+                stats_by_referrer[ref_id]['rewarded'] += 1
+                stats_by_referrer[ref_id]['bonus_paid'] += joli_decimal(r.get('reward_amount') or 30000)
+
+        summary = [
+            {
+                'referrer_id': uid,
+                'invited': val['invited'],
+                'rewarded': val['rewarded'],
+                'bonus_paid': float(val['bonus_paid']),
+            }
+            for uid, val in sorted(stats_by_referrer.items(), key=lambda item: item[1]['invited'], reverse=True)
+        ]
+
+        return jsonify(ok=True, referrals=rows, summary=summary)
+    except Exception as exc:
+        print('joli_admin_referrals error:', repr(exc), flush=True)
         return jsonify(ok=False, reason='server_error'), 503
         
 @app.route('/api/admin/withdraw-status', methods=['POST'])
