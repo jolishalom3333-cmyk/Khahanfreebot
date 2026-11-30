@@ -663,7 +663,67 @@ def joli_referral_bind():
         'status': 'pending',
     }).execute()
     return jsonify(ok=True, bound=True), 201
-    
+@app.route('/api/referral/click', methods=['POST'])
+@joli_api_guard
+def joli_referral_click():
+    try:
+        body = request.get_json(silent=True) or {}
+        referrer_id = str(body.get('referrer_id') or '').strip()
+        if not referrer_id:
+            return jsonify(ok=False, reason='missing_referrer_id'), 400
+
+        supabase.table('referral_clicks').insert({
+            'referrer_id': referrer_id,
+        }).execute()
+
+        return jsonify(ok=True)
+    except Exception as exc:
+        print('joli_referral_click error:', repr(exc), flush=True)
+        return jsonify(ok=False, reason='server_error'), 503
+
+
+@app.route('/api/referral/stats', methods=['GET'])
+@joli_api_guard
+def joli_referral_stats():
+    try:
+        user_id = str(request.args.get('user_id') or '').strip()
+        if not user_id:
+            return jsonify(ok=False, reason='missing_user_id'), 400
+
+        click_rows = (
+            supabase.table('referral_clicks')
+            .select('id')
+            .eq('referrer_id', user_id)
+            .execute()
+            .data
+            or []
+        )
+        clicks_count = len(click_rows)
+
+        ref_rows = (
+            supabase.table('referrals')
+            .select('referred_id, status')
+            .eq('referrer_id', user_id)
+            .execute()
+            .data
+            or []
+        )
+        registered_count = len(ref_rows)
+        rewarded_count = sum(
+            1 for r in ref_rows if str(r.get('status') or '').strip().lower() == 'rewarded'
+        )
+
+        return jsonify(
+            ok=True,
+            user_id=user_id,
+            clicks=clicks_count,
+            registered=registered_count,
+            rewarded=rewarded_count,
+        )
+    except Exception as exc:
+        print('joli_referral_stats error:', repr(exc), flush=True)
+        return jsonify(ok=False, reason='server_error'), 503
+        
 def joli_month_key(row):
     vn_tz = timezone(timedelta(hours=7))
     raw = row.get('updated_at') or row.get('created_at')
