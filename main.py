@@ -771,37 +771,10 @@ def joli_admin_overview():
             withdrawals=withdrawals[:200],
             monthly_stats=monthly_stats,
         )
-    except Exception as exc:
+    except Exception as exc:                                                                      
         print('joli_admin_overview error:', repr(exc), flush=True)
         return jsonify(ok=False, reason='server_error'), 503
-     if status == 'paid':
-        rpc_data = supabase.rpc('joli_set_withdraw_status', {
-            'p_id': item_id, 'p_status': status, 'p_note': note,
-        }).execute().data
-        if not isinstance(rpc_data, dict) or not isinstance(rpc_data.get('ok'), bool):
-            raise ValueError('Invalid database response')
-        if rpc_data['ok']:
-            withdrawal_obj = rpc_data.get('withdrawal') if isinstance(rpc_data.get('withdrawal'), dict) else {}
-            ref_uid = withdrawal_obj.get('user_id')
-            if not ref_uid:
-                w_res = supabase.table('withdraw_requests').select('user_id').eq('id', item_id).limit(1).execute()
-                if w_res.data:
-                    ref_uid = w_res.data[0].get('user_id')
-            try:
-                joli_reward_referrer_on_first_paid(ref_uid)
-            except Exception as ref_err:
-                print('REFERRAL reward error:', repr(ref_err), flush=True)
-            return jsonify(rpc_data), 200
-        code = rpc_data.get('code')
-        reasons = {'invalid_amount', 'insufficient_balance', 'pending_exists',
-                   'invalid_status', 'not_found', 'final_status'}
-        if code not in {400, 404, 409} or rpc_data.get('reason') not in reasons:
-            raise ValueError('Invalid database error')
-        return jsonify(ok=False, reason=rpc_data['reason']), code
-
-    return joli_rpc('joli_set_withdraw_status', {
-        'p_id': item_id, 'p_status': status, 'p_note': note,
-    })
+        
 @app.route('/api/admin/withdraw-status', methods=['POST'])
 @joli_api_guard
 def joli_admin_withdraw_status():
@@ -819,6 +792,22 @@ def joli_admin_withdraw_status():
         return jsonify(ok=False, reason='invalid_status'), 400
     if note is not None and (not isinstance(note, str) or len(note) > 2000):
         return jsonify(ok=False, reason='invalid_note'), 400
+    if status == 'paid':
+        rpc_data = supabase.rpc('joli_set_withdraw_status', {
+            'p_id': item_id, 'p_status': status, 'p_note': note,
+        }).execute().data
+        if isinstance(rpc_data, dict) and rpc_data.get('ok'):
+            withdrawal_obj = rpc_data.get('withdrawal') if isinstance(rpc_data.get('withdrawal'), dict) else {}
+            ref_uid = withdrawal_obj.get('user_id')
+            if not ref_uid:
+                w_res = supabase.table('withdraw_requests').select('user_id').eq('id', item_id).limit(1).execute()
+                if w_res.data:
+                    ref_uid = w_res.data[0].get('user_id')
+            try:
+                joli_reward_referrer_on_first_paid(ref_uid)
+            except Exception as ref_err:
+                print('REFERRAL reward error:', repr(ref_err), flush=True)
+            return jsonify(rpc_data), 200
     return joli_rpc('joli_set_withdraw_status', {
         'p_id': item_id, 'p_status': status, 'p_note': note,
     })
