@@ -367,8 +367,7 @@ def riohub_webhook():
     if sub_id is None:
         print('RIOHUB warning: missing_sub_id', flush=True)
         return jsonify(ok=False, reason='missing_sub_id'), 200
-
-    raw_comm = _riohub_first(data, 'commission', 'est_commission', 'actual_commission', 'earned_commission')
+raw_comm = _riohub_first(data, 'actual_commission', 'commission', 'est_commission', 'earned_commission')
     try:
         if isinstance(raw_comm, bool):
             raise ValueError('boolean commission')
