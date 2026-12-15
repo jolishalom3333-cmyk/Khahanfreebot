@@ -415,7 +415,68 @@ def trigger_sync_shopee():
         return jsonify({"success": True, "message": "Đã quét và đồng bộ đơn hàng Shopee thành công!"}), 200
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+# ==========================================
+# 6.2 API NHẬN WEBHOOK / POSTBACK ĐƠN SHOPEE (THEO CẤU TRÚC EVENT + DATA)
+# ==========================================
+def _parse_shopee_webhook_status(data_obj, event_name=''):
+    raw = str(data_obj.get('status') if data_obj.get('status') is not None else '').strip().lower()
+    raw_text = str(data_obj.get('order_status_raw') or event_name or '').strip().lower()
 
+    if raw == '2' or any(k in raw_text for k in ('settled', 'completed', 'approved', 'paid', 'success')):
+        return '2'
+    if raw == '3' or any(k in raw_text for k in ('cancel', 'refund', 'reject', 'invalid')):
+        return '3'
+    return '1'
+
+@app.route('/api/shopee-webhook', methods=['GET', 'POST'])
+def shopee_webhook():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = request.form.to_dict() if request.form else (request.args.to_dict() if request.args else {})
+    if not isinstance(body, dict):
+        return jsonify(ok=False, reason='invalid_payload'), 200
+
+    event_name = str(body.get('event') or '').strip()
+    data_obj = body.get('data') if isinstance(body.get('data'), dict) else body
+
+    order_id = str(data_obj.get('order_id') or data_obj.get('order_sn') or '').strip()
+    if not order_id:
+        return jsonify(ok=False, reason='missing_order_id'), 200
+
+    sub_id = str(
+        data_obj.get('subid')
+        or data_obj.get('sub_id')
+        or data_obj.get('sub1')
+        or 'web_user'
+    ).strip()
+
+    raw_comm = (
+        data_obj.get('actual_commission')
+        if data_obj.get('actual_commission') is not None
+        else (data_obj.get('est_commission') if data_obj.get('est_commission') is not None else data_obj.get('gross_commission'))
+    )
+    try:
+        commission_goc = float(raw_comm) if raw_comm is not None else 0.0
+    except (TypeError, ValueError):
+        commission_goc = 0.0
+
+    status = _parse_shopee_webhook_status(data_obj, event_name)
+    thuc_nhan = commission_goc * CASHBACK_RATE
+
+    if supabase is None:
+        return jsonify(ok=False, reason='db_unavailable'), 503
+
+    row = {
+        'order_id': order_id,
+        'user_id': validate_and_clean_sub_id(sub_id),
+        'commission_goc': commission_goc,
+        'thuc_nhan': thuc_nhan,
+        'status': status,
+        'updated_at': datetime.now().isoformat()
+    }
+    supabase.table('transactions').upsert(row, on_conflict='order_id').execute()
+    return jsonify(ok=True, order_id=order_id, status=status), 200
+    
 # ==========================================
 # PHẦN B: ĐOẠN API TÀI KHOẢN VÀ RÚT TIỀN MỚI TỪ FILE `buoc2-render-api.docx`
 # ==========================================
