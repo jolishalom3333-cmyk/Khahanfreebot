@@ -383,6 +383,102 @@ def riohub_webhook():
     if thuc_nhan is not None and not math.isfinite(thuc_nhan):
         print('RIOHUB error: invalid cashback calculation', flush=True)
         return jsonify(ok=False, reason='invalid_cashback'), 500
+def _normalize_webhook_status(raw_status, event_name='', raw_text=''):
+    s = str(raw_status if raw_status is not None else '').strip().lower()
+    ev = str(event_name or '').strip().lower()
+    txt = str(raw_text or '').strip().lower()
+    combined = f"{s} {ev} {txt}".strip()
+
+    if s == '3' or any(k in combined for k in (
+        'cancel', 'canceled', 'refund', 'refunded', 'return', 'returned',
+        'reject', 'rejected', 'invalid', 'fail', 'failed', 'bom', 'huy', 'hoan'
+    )):
+        return '3'
+    if s == '2' or any(k in combined for k in (
+        'completed', 'settled', 'approved', 'paid', 'success', 'done'
+    )):
+        return '2'
+    return '1'
+
+
+@app.route('/api/riohub-webhook', methods=['GET', 'POST'])
+def riohub_webhook():
+    print('RIOHUB hit method=' + request.method + ' content_type=' + json.dumps(request.content_type, ensure_ascii=True) + ' query_keys=' + json.dumps(sorted(request.args.keys()), ensure_ascii=True), flush=True)
+    body = request.get_json(silent=True)
+    if body is None and request.form:
+        body = request.form.to_dict()
+    if body is None and request.method == 'GET':
+        body = request.args.to_dict()
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        print('RIOHUB payload keys[]: invalid payload object', flush=True)
+        return jsonify(ok=False, reason='invalid_payload'), 200
+
+    print('RIOHUB payload keys=' + json.dumps(sorted(body.keys()), ensure_ascii=True), flush=True)
+    data = _riohub_unwrap(body)
+
+    order_id = _riohub_identifier(_riohub_first(data, 'order_id', 'order_sn', 'id'))
+    if order_id is None:
+        print('RIOHUB warning: missing_order_id', flush=True)
+        return jsonify(ok=False, reason='missing_order_id'), 200
+
+    sub_id = _riohub_identifier(_riohub_first(data, 'subid', 'sub1', 'sub_id', 'tag', 'user_sub_id', 'customer_id'))
+    if sub_id is None:
+        print('RIOHUB warning: missing_sub_id', flush=True)
+        return jsonify(ok=False, reason='missing_sub_id'), 200
+
+    raw_comm = _riohub_first(data, 'actual_commission', 'commission', 'est_commission', 'earned_commission')
+    try:
+        if isinstance(raw_comm, bool):
+            raise ValueError('boolean commission')
+        commission_goc = float(raw_comm) if raw_comm is not None else 0.0
+        if not math.isfinite(commission_goc):
+            raise ValueError('nonfinite commission')
+    except (TypeError, ValueError, OverflowError):
+        commission_goc = 0.0
+        print('RIOHUB warning: missing_or_invalid_commission', flush=True)
+
+    event_name = str(_riohub_first(data, 'event') or body.get('event') or '').strip().lower()
+    platform_name = str(_riohub_first(data, 'platform') or '').strip().lower()
+    raw_status = _riohub_first(data, 'status', 'order_status')
+    raw_status_text = str(_riohub_first(data, 'order_status_raw', 'status_text') or '').strip().lower()
+
+    is_shopee = event_name.startswith('shopee.') or platform_name == 'shopee'
+    raw_status_str = str(raw_status if raw_status is not None else '').strip().lower()
+
+    if is_shopee or raw_status_str in {
+        '1', '2', '3', 'pending', 'completed', 'settled', 'approved', 'paid',
+        'cancelled', 'canceled', 'refunded', 'rejected', 'invalid', 'failed'
+    }:
+        status = _normalize_webhook_status(raw_status, event_name, raw_status_text)
+    else:
+        status = _riohub_identifier(raw_status)
+
+    thuc_nhan = 0.0 if status == '3' else (commission_goc * CASHBACK_RATE if commission_goc is not None else None)
+    if thuc_nhan is not None and not math.isfinite(thuc_nhan):
+        print('RIOHUB error: invalid cashback calculation', flush=True)
+        return jsonify(ok=False, reason='invalid_cashback'), 500
+
+    try:
+        if supabase is None:
+            raise RuntimeError('Supabase client unavailable')
+        row = {
+            'order_id': order_id,
+            'user_id': sub_id,
+            'commission_goc': commission_goc,
+            'thuc_nhan': thuc_nhan,
+            'status': status,
+            'updated_at': datetime.now().isoformat()
+        }
+        row = {key: value for key, value in row.items() if value is not None}
+        supabase.table('transactions').upsert(row, on_conflict='order_id').execute()
+    except Exception as db_err:
+        print('RIOHUB database error:', _rio_db_error(db_err, data), flush=True)
+        return jsonify(ok=False, reason='database_error'), 500
+
+    print('RIOHUB success: order_id=' + json.dumps(order_id, ensure_ascii=True) + ' status=' + json.dumps(status, ensure_ascii=True), flush=True)
+    return jsonify(ok=True), 200
 
     try:
         if supabase is None:
