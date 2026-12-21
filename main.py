@@ -340,6 +340,22 @@ def _riohub_unwrap(envelope):
     merged = {key: value for key, value in envelope.items() if key != 'data'}
     merged.update(inner)
     return merged
+def _normalize_webhook_status(raw_status, event_name='', raw_text=''):
+    s = str(raw_status if raw_status is not None else '').strip().lower()
+    ev = str(event_name or '').strip().lower()
+    txt = str(raw_text or '').strip().lower()
+    combined = f"{s} {ev} {txt}".strip()
+
+    if s == '3' or any(k in combined for k in (
+        'cancel', 'canceled', 'refund', 'refunded', 'return', 'returned',
+        'reject', 'rejected', 'invalid', 'fail', 'failed', 'bom', 'huy', 'hoan'
+    )):
+        return '3'
+    if s == '2' or any(k in combined for k in (
+        'completed', 'settled', 'approved', 'paid', 'success', 'done'
+    )):
+        return '2'
+    return '1'
 
 @app.route('/api/riohub-webhook', methods=['GET', 'POST'])
 def riohub_webhook():
